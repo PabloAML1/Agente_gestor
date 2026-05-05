@@ -82,25 +82,90 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 3. Buscar contexto relevante en Supabase por keywords
+    // 3. Buscar contexto relevante en Supabase — SOLO lo más reciente y resumido
     const keywords = extractKeywords(message);
     let supabaseContext = "";
 
+    // Agrupar keywords por tabla para no hacer queries duplicadas
+    const tablesToQuery = new Map<string, { table: string; filter?: Record<string, string> }>();
     for (const keyword of keywords) {
       const config = KEYWORD_MAP[keyword];
       if (!config) continue;
-
-      let query = supabase.from(config.table).select("*").order("created_at", { ascending: false }).limit(5);
-
-      if (config.filter) {
-        for (const [key, value] of Object.entries(config.filter)) {
-          query = query.eq(key, value);
-        }
+      const key = config.table + (config.filter ? JSON.stringify(config.filter) : "");
+      if (!tablesToQuery.has(key)) {
+        tablesToQuery.set(key, config);
       }
+    }
 
-      const { data } = await query;
-      if (data && data.length > 0) {
-        supabaseContext += `\n[Datos de ${config.table}]: ${JSON.stringify(data)}`;
+    for (const config of tablesToQuery.values()) {
+      try {
+        if (config.table === "code_reviews") {
+          // Solo el último push y el último PR, campos esenciales
+          let query = supabase
+            .from("code_reviews")
+            .select("event_type, branch, author, commit_count, commit_messages, repo, created_at")
+            .order("created_at", { ascending: false })
+            .limit(2);
+
+          if (config.filter) {
+            for (const [key, value] of Object.entries(config.filter)) {
+              query = query.eq(key, value);
+            }
+          }
+
+          const { data } = await query;
+          if (data && data.length > 0) {
+            const summary = data.map((c) => (
+              `${c.event_type} en ${c.branch} por ${c.author} (${c.commit_count} commits, repo: ${c.repo}, ${c.created_at}). Mensajes: ${(c.commit_messages || []).slice(0, 3).join("; ")}`
+            )).join(" | ");
+            supabaseContext += `\n[Código reciente]: ${summary}`;
+          }
+
+        } else if (config.table === "analyses") {
+          let query = supabase
+            .from("analyses")
+            .select("type, title, summary, created_at")
+            .order("created_at", { ascending: false })
+            .limit(1);
+
+          if (config.filter) {
+            for (const [key, value] of Object.entries(config.filter)) {
+              query = query.eq(key, value);
+            }
+          }
+
+          const { data } = await query;
+          if (data && data.length > 0) {
+            const a = data[0];
+            const truncated = a.summary.length > 300 ? a.summary.substring(0, 300) + "..." : a.summary;
+            supabaseContext += `\n[Análisis ${a.type} reciente]: ${a.title} — ${truncated} (${a.created_at})`;
+          }
+
+        } else if (config.table === "budget_records") {
+          const { data } = await supabase
+            .from("budget_records")
+            .select("total_spent, total_budget, usage_percentage, created_at")
+            .order("created_at", { ascending: false })
+            .limit(1);
+
+          if (data && data.length > 0) {
+            const b = data[0];
+            supabaseContext += `\n[Presupuesto]: Gastado $${b.total_spent} de $${b.total_budget} (${b.usage_percentage}% usado, fecha: ${b.created_at})`;
+          }
+
+        } else if (config.table === "reports") {
+          const { data } = await supabase
+            .from("reports")
+            .select("title, type, created_at")
+            .order("created_at", { ascending: false })
+            .limit(1);
+
+          if (data && data.length > 0) {
+            supabaseContext += `\n[Último reporte]: ${data[0].title} (${data[0].type}, ${data[0].created_at})`;
+          }
+        }
+      } catch {
+        continue;
       }
     }
 
