@@ -1,11 +1,70 @@
+"use client";
+
+import { useMemo } from "react";
+
 interface ChatBubbleProps {
     role: "user" | "assistant";
     content: string;
     timestamp?: string;
 }
 
+/**
+ * Convierte texto con formato Markdown básico a HTML seguro.
+ * Soporta: **bold**, *italic*, `code`, listas (•/-/*), headers (#), links, y saltos de línea.
+ */
+function formatMarkdown(text: string): string {
+    let html = text
+        // Escape HTML first
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        // Headers
+        .replace(/^### (.+)$/gm, '<h4 class="chat-h4">$1</h4>')
+        .replace(/^## (.+)$/gm, '<h3 class="chat-h3">$1</h3>')
+        .replace(/^# (.+)$/gm, '<h2 class="chat-h2">$1</h2>')
+        // Bold + Italic
+        .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+        // Bold
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        // Italic
+        .replace(/\*(.+?)\*/g, '<em>$1</em>')
+        // Inline code
+        .replace(/`([^`]+)`/g, '<code class="chat-code">$1</code>')
+        // Links
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" class="chat-link">$1</a>')
+        // Standalone URLs
+        .replace(/(^|[^"'])(https?:\/\/[^\s<]+)/gm, '$1<a href="$2" target="_blank" rel="noopener" class="chat-link">$2</a>')
+        // Horizontal rules
+        .replace(/^---$/gm, '<hr class="chat-hr">')
+        // Numbered lists
+        .replace(/^\d+\.\s+(.+)$/gm, '<li class="chat-li chat-li-num">$1</li>')
+        // Bullet lists (•, -, *)
+        .replace(/^[•\-\*]\s+(.+)$/gm, '<li class="chat-li">$1</li>');
+
+    // Wrap consecutive <li> elements in <ul>
+    html = html.replace(/((?:<li class="chat-li[^"]*">[^]*?<\/li>\n?)+)/g, '<ul class="chat-ul">$1</ul>');
+
+    // Line breaks (double newline = paragraph break, single = <br>)
+    html = html
+        .replace(/\n\n/g, '</p><p class="chat-p">')
+        .replace(/\n/g, '<br>');
+
+    // Wrap in paragraph
+    html = `<p class="chat-p">${html}</p>`;
+
+    // Clean up empty paragraphs
+    html = html.replace(/<p class="chat-p"><\/p>/g, '');
+
+    return html;
+}
+
 export function ChatBubble({ role, content, timestamp }: ChatBubbleProps) {
     const isUser = role === "user";
+
+    const formattedContent = useMemo(() => {
+        if (isUser) return content;
+        return formatMarkdown(content);
+    }, [content, isUser]);
 
     return (
         <div
@@ -29,7 +88,7 @@ export function ChatBubble({ role, content, timestamp }: ChatBubbleProps) {
 
                 {/* Bubble */}
                 <div
-                    className="px-4 py-3 rounded-2xl text-sm leading-relaxed"
+                    className={`px-4 py-3 rounded-2xl text-sm leading-relaxed ${!isUser ? "chat-bubble-assistant" : ""}`}
                     style={
                         isUser
                             ? {
@@ -45,7 +104,14 @@ export function ChatBubble({ role, content, timestamp }: ChatBubbleProps) {
                             }
                     }
                 >
-                    {content}
+                    {isUser ? (
+                        content
+                    ) : (
+                        <div
+                            className="chat-formatted"
+                            dangerouslySetInnerHTML={{ __html: formattedContent }}
+                        />
+                    )}
                 </div>
 
                 {/* Timestamp */}

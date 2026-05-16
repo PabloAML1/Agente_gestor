@@ -3,31 +3,80 @@ import { createClient } from "@/utils/supabase/server";
 
 const N8N_URL = process.env.N8N_INTERNAL_URL || "http://localhost:5678";
 
-// Keywords para búsqueda inteligente en Supabase
-const KEYWORD_MAP: Record<string, { table: string; filter?: Record<string, string> }> = {
-  trello: { table: "analyses", filter: { type: "trello" } },
-  tarjeta: { table: "analyses", filter: { type: "trello" } },
-  sprint: { table: "analyses", filter: { type: "trello" } },
-  tarea: { table: "analyses", filter: { type: "trello" } },
-  commit: { table: "code_reviews" },
-  push: { table: "code_reviews", filter: { event_type: "push" } },
-  pull_request: { table: "code_reviews", filter: { event_type: "pull_request" } },
-  codigo: { table: "code_reviews" },
-  reporte: { table: "reports" },
-  semanal: { table: "reports" },
-  riesgo: { table: "analyses", filter: { type: "alert" } },
-  bloqueo: { table: "analyses", filter: { type: "alert" } },
-  alerta: { table: "analyses", filter: { type: "alert" } },
-  presupuesto: { table: "budget_records" },
-  gasto: { table: "budget_records" },
-  dinero: { table: "budget_records" },
-  costo: { table: "budget_records" },
-  financiero: { table: "budget_records" },
-};
+// ═══ Sistema de detección por RAÍCES (stems) ═══
+// Cada entrada mapea una raíz de palabra a su tabla en Supabase.
+// Si el mensaje del usuario contiene una palabra que EMPIECE con alguna raíz, se activa.
+// Ej: "tareas" empieza con "tarea" ✓, "commits" empieza con "commit" ✓
+const STEM_MAP: { stem: string; table: string; filter?: Record<string, string> }[] = [
+  // Trello
+  { stem: "trello", table: "trello_tasks" },
+  { stem: "tarjeta", table: "trello_tasks" },
+  { stem: "sprint", table: "trello_tasks" },
+  { stem: "tarea", table: "trello_tasks" },
+  { stem: "actividad", table: "trello_tasks" },
+  { stem: "responsable", table: "trello_tasks" },
+  { stem: "venc", table: "trello_tasks" },  // vencer, vencimiento, vencidas
+  { stem: "pendiente", table: "trello_tasks" },
+  { stem: "progreso", table: "trello_tasks" },
+  { stem: "activa", table: "trello_tasks" },
 
-function extractKeywords(message: string): string[] {
-  const words = message.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/);
-  return [...new Set(words.filter((w) => w in KEYWORD_MAP))];
+  // Documentos/PDFs
+  { stem: "documento", table: "project_documents" },
+  { stem: "pdf", table: "project_documents" },
+  { stem: "archivo", table: "project_documents" },
+  { stem: "subido", table: "project_documents" },
+  { stem: "subir", table: "project_documents" },
+
+  // Código / GitHub
+  { stem: "commit", table: "code_reviews" },
+  { stem: "push", table: "code_reviews", filter: { event_type: "push" } },
+  { stem: "pull", table: "code_reviews", filter: { event_type: "pull_request" } },
+  { stem: "codigo", table: "code_reviews" },
+  { stem: "github", table: "code_reviews" },
+  { stem: "desarroll", table: "code_reviews" },  // desarrollador, desarrolladores, desarrollo
+  { stem: "rama", table: "code_reviews" },
+  { stem: "branch", table: "code_reviews" },
+  { stem: "cambio", table: "code_reviews" },
+
+  // Reportes
+  { stem: "reporte", table: "reports" },
+  { stem: "semanal", table: "reports" },
+  { stem: "informe", table: "reports" },
+
+  // Alertas y riesgos
+  { stem: "riesgo", table: "analyses", filter: { type: "alert" } },
+  { stem: "bloqueo", table: "analyses", filter: { type: "alert" } },
+  { stem: "alerta", table: "analyses", filter: { type: "alert" } },
+  { stem: "alert", table: "analyses", filter: { type: "alert" } },
+  { stem: "analisis", table: "analyses" },
+
+  // Presupuesto
+  { stem: "presupuesto", table: "budget_records" },
+  { stem: "gasto", table: "budget_records" },
+  { stem: "dinero", table: "budget_records" },
+  { stem: "costo", table: "budget_records" },
+  { stem: "financ", table: "budget_records" }, // financiero, finanzas
+  { stem: "planeado", table: "budget_records" },
+];
+
+function extractKeywords(message: string): { table: string; filter?: Record<string, string> }[] {
+  const normalized = message.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const words = normalized.split(/\s+/);
+
+  const matched = new Map<string, { table: string; filter?: Record<string, string> }>();
+
+  for (const entry of STEM_MAP) {
+    // Revisar si alguna palabra del mensaje empieza con la raíz
+    const found = words.some(w => w.startsWith(entry.stem));
+    if (found) {
+      const key = entry.table + (entry.filter ? JSON.stringify(entry.filter) : "");
+      if (!matched.has(key)) {
+        matched.set(key, { table: entry.table, filter: entry.filter });
+      }
+    }
+  }
+
+  return [...matched.values()];
 }
 
 async function fetchFromN8N(path: string, body: object) {
@@ -71,41 +120,31 @@ export async function POST(request: NextRequest) {
       currentSessionId = session?.id;
     }
 
-    // 2. Guardar mensaje del usuario
+    // 2. Guardar mensaje del usuario con las raíces detectadas
     if (currentSessionId) {
-      const keywords = extractKeywords(message);
+      const normalized = message.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const words = normalized.split(/\s+/);
+      const detectedStems = STEM_MAP.filter(e => words.some((w: string) => w.startsWith(e.stem))).map(e => e.stem);
       await supabase.from("chat_messages").insert({
         session_id: currentSessionId,
         role: "user",
         content: message,
-        keywords,
+        keywords: [...new Set(detectedStems)],
       });
     }
 
-    // 3. Buscar contexto relevante en Supabase — SOLO lo más reciente y resumido
-    const keywords = extractKeywords(message);
+    // 3. Buscar contexto relevante en Supabase
+    const tablesToQuery = extractKeywords(message);
     let supabaseContext = "";
 
-    // Agrupar keywords por tabla para no hacer queries duplicadas
-    const tablesToQuery = new Map<string, { table: string; filter?: Record<string, string> }>();
-    for (const keyword of keywords) {
-      const config = KEYWORD_MAP[keyword];
-      if (!config) continue;
-      const key = config.table + (config.filter ? JSON.stringify(config.filter) : "");
-      if (!tablesToQuery.has(key)) {
-        tablesToQuery.set(key, config);
-      }
-    }
-
-    for (const config of tablesToQuery.values()) {
+    for (const config of tablesToQuery) {
       try {
         if (config.table === "code_reviews") {
-          // Solo el último push y el último PR, campos esenciales
           let query = supabase
             .from("code_reviews")
             .select("event_type, branch, author, commit_count, commit_messages, repo, created_at")
             .order("created_at", { ascending: false })
-            .limit(2);
+            .limit(5);
 
           if (config.filter) {
             for (const [key, value] of Object.entries(config.filter)) {
@@ -116,9 +155,9 @@ export async function POST(request: NextRequest) {
           const { data } = await query;
           if (data && data.length > 0) {
             const summary = data.map((c) => (
-              `${c.event_type} en ${c.branch} por ${c.author} (${c.commit_count} commits, repo: ${c.repo}, ${c.created_at}). Mensajes: ${(c.commit_messages || []).slice(0, 3).join("; ")}`
-            )).join(" | ");
-            supabaseContext += `\n[Código reciente]: ${summary}`;
+              `• ${c.event_type.toUpperCase()} en rama "${c.branch}" por ${c.author} — ${c.commit_count} commit(s), repo: ${c.repo}, fecha: ${c.created_at}. Mensajes: ${(c.commit_messages || []).slice(0, 3).join("; ")}`
+            )).join("\n");
+            supabaseContext += `\n[Actividad de código reciente]:\n${summary}`;
           }
 
         } else if (config.table === "analyses") {
@@ -126,7 +165,7 @@ export async function POST(request: NextRequest) {
             .from("analyses")
             .select("type, title, summary, created_at")
             .order("created_at", { ascending: false })
-            .limit(1);
+            .limit(3);
 
           if (config.filter) {
             for (const [key, value] of Object.entries(config.filter)) {
@@ -136,32 +175,63 @@ export async function POST(request: NextRequest) {
 
           const { data } = await query;
           if (data && data.length > 0) {
-            const a = data[0];
-            const truncated = a.summary.length > 300 ? a.summary.substring(0, 300) + "..." : a.summary;
-            supabaseContext += `\n[Análisis ${a.type} reciente]: ${a.title} — ${truncated} (${a.created_at})`;
+            const summary = data.map(a => {
+              const truncated = a.summary.length > 400 ? a.summary.substring(0, 400) + "..." : a.summary;
+              return `• [${a.type.toUpperCase()}] ${a.title} (${a.created_at}): ${truncated}`;
+            }).join("\n");
+            supabaseContext += `\n[Análisis recientes]:\n${summary}`;
           }
 
         } else if (config.table === "budget_records") {
           const { data } = await supabase
             .from("budget_records")
-            .select("total_spent, total_budget, usage_percentage, created_at")
+            .select("total_spent, total_budget, usage_percentage, analysis, categories, created_at")
             .order("created_at", { ascending: false })
             .limit(1);
 
           if (data && data.length > 0) {
             const b = data[0];
-            supabaseContext += `\n[Presupuesto]: Gastado $${b.total_spent} de $${b.total_budget} (${b.usage_percentage}% usado, fecha: ${b.created_at})`;
+            const cats = (b.categories || []).map((c: { name: string; spent: number; budget: number }) => `${c.name}: $${c.spent}/$${c.budget}`).join(", ");
+            supabaseContext += `\n[Presupuesto]: Gastado $${b.total_spent} de $${b.total_budget} (${b.usage_percentage}% usado, fecha: ${b.created_at}). Categorías: ${cats}`;
           }
 
         } else if (config.table === "reports") {
           const { data } = await supabase
             .from("reports")
-            .select("title, type, created_at")
+            .select("title, type, highlights, pdf_url, created_at")
             .order("created_at", { ascending: false })
-            .limit(1);
+            .limit(3);
 
           if (data && data.length > 0) {
-            supabaseContext += `\n[Último reporte]: ${data[0].title} (${data[0].type}, ${data[0].created_at})`;
+            const summary = data.map(r => `• ${r.title} (${r.type}, ${r.created_at})${r.pdf_url ? ` — PDF: ${r.pdf_url}` : ""}`).join("\n");
+            supabaseContext += `\n[Reportes generados]:\n${summary}`;
+          }
+        } else if (config.table === "trello_tasks") {
+          const { data } = await supabase
+            .from("trello_tasks")
+            .select("name, list_name, assignees, due_date, start_date, is_completed")
+            .order("updated_at", { ascending: false })
+            .limit(10);
+
+          if (data && data.length > 0) {
+            const summary = data.map(t => {
+              const status = t.is_completed ? "✅ Completada" : `📋 ${t.list_name}`;
+              const resp = (t.assignees || []).join(", ") || "Sin asignar";
+              const vence = t.due_date ? new Date(t.due_date).toLocaleDateString() : "Sin fecha";
+              return `• ${t.name} — ${status} | Responsables: ${resp} | Vence: ${vence}`;
+            }).join("\n");
+            supabaseContext += `\n[Tareas del proyecto (Trello)]:\n${summary}`;
+          }
+        } else if (config.table === "project_documents") {
+          const { data } = await supabase
+            .from("project_documents")
+            .select("file_name, summary, key_points, uploaded_at")
+            .order("uploaded_at", { ascending: false })
+            .limit(5);
+
+          if (data && data.length > 0) {
+            const summary = data.map(d => `• ${d.file_name} (subido: ${new Date(d.uploaded_at).toLocaleDateString()}): ${d.summary}. Puntos clave: ${(d.key_points || []).join(", ")}`).join("\n");
+            supabaseContext += `\n[Documentos del proyecto]:\n${summary}`;
           }
         }
       } catch {
@@ -187,7 +257,7 @@ export async function POST(request: NextRequest) {
         session_id: currentSessionId,
         role: "assistant",
         content: assistantContent,
-        keywords,
+        keywords: tablesToQuery.map(t => t.table),
       });
 
       // Actualizar timestamp de la sesión

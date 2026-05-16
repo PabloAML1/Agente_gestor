@@ -16,6 +16,63 @@ interface ChatSession {
   updated_at: string;
 }
 
+// ═══ Preguntas rápidas organizadas por categoría ═══
+const QUICK_PROMPTS = [
+  {
+    category: "Trello & Tareas",
+    icon: "📋",
+    color: "#7c5cfc",
+    items: [
+      "¿Cuáles son las tareas activas con sus responsables?",
+      "¿Qué tareas están próximas a vencer esta semana?",
+      "¿Cuál es el estado actual del sprint?",
+      "¿Qué tarjetas de Trello están en progreso?",
+    ],
+  },
+  {
+    category: "GitHub & Código",
+    icon: "💻",
+    color: "#06d6a0",
+    items: [
+      "Resume los últimos commits del proyecto",
+      "¿Qué pull requests se han realizado?",
+      "¿Quién ha sido el desarrollador más activo?",
+      "¿Qué cambios de código se hicieron esta semana?",
+    ],
+  },
+  {
+    category: "Presupuesto",
+    icon: "💰",
+    color: "#fbbf24",
+    items: [
+      "¿Cuál es el estado actual del presupuesto?",
+      "¿Cuánto dinero queda disponible?",
+      "¿Qué categoría tiene mayor gasto?",
+      "¿El costo del proyecto está dentro de lo planeado?",
+    ],
+  },
+  {
+    category: "Alertas & Riesgos",
+    icon: "🚨",
+    color: "#ff6b6b",
+    items: [
+      "¿Hay alguna alerta activa en el proyecto?",
+      "¿Existen riesgos o bloqueos identificados?",
+      "¿Qué análisis de tipo alert existe?",
+    ],
+  },
+  {
+    category: "Reportes & Documentos",
+    icon: "📄",
+    color: "#a78bfa",
+    items: [
+      "¿Cuál fue el último reporte generado?",
+      "¿Qué documentos PDF se han subido?",
+      "Resume los archivos recientes del proyecto",
+    ],
+  },
+];
+
 export default function ChatPage() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -24,7 +81,7 @@ export default function ChatPage() {
       id: "welcome",
       role: "assistant",
       content:
-        "¡Hola! Soy Khapiy, tu asistente de gestión de proyectos. Puedo ayudarte a:\n\n• Consultar el estado de las tarjetas de Trello\n• Analizar commits y PRs de GitHub\n• Revisar reportes anteriores\n• Resolver problemas del proyecto\n\n¿En qué puedo ayudarte?",
+        "¡Hola! Soy **Khapiy**, tu asistente de gestión de proyectos. Puedo ayudarte a:\n\n• Consultar el estado de las **tarjetas de Trello**\n• Analizar **commits** y **PRs** de GitHub\n• Revisar **reportes** anteriores\n• Consultar el **presupuesto** del proyecto\n• Ver **documentos** y archivos subidos\n\n¿En qué puedo ayudarte?",
       timestamp: new Date().toLocaleTimeString("es", {
         hour: "2-digit",
         minute: "2-digit",
@@ -34,8 +91,10 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showSessions, setShowSessions] = useState(false);
+  const [showQuickPrompts, setShowQuickPrompts] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const quickPromptsRef = useRef<HTMLDivElement>(null);
 
   // Cargar sesiones al inicio
   useEffect(() => {
@@ -48,6 +107,17 @@ export default function ChatPage() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
+
+  // Cerrar menú al hacer clic fuera
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (quickPromptsRef.current && !quickPromptsRef.current.contains(e.target as Node)) {
+        setShowQuickPrompts(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
 
   // Cargar mensajes de una sesión
   const loadSession = async (sessionId: string) => {
@@ -90,13 +160,14 @@ export default function ChatPage() {
     setShowSessions(false);
   };
 
-  const sendMessage = async () => {
-    if (!input.trim() || isLoading) return;
+  const sendMessage = async (overrideMessage?: string) => {
+    const messageText = overrideMessage || input.trim();
+    if (!messageText || isLoading) return;
 
     const userMessage: Message = {
       id: Date.now().toString(),
       role: "user",
-      content: input.trim(),
+      content: messageText,
       timestamp: new Date().toLocaleTimeString("es", {
         hour: "2-digit",
         minute: "2-digit",
@@ -106,6 +177,7 @@ export default function ChatPage() {
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
     setIsLoading(true);
+    setShowQuickPrompts(false);
 
     try {
       const response = await fetch("/api/chat", {
@@ -150,7 +222,7 @@ export default function ChatPage() {
           {
             id: (Date.now() + 1).toString(),
             role: "assistant",
-            content: "⚠️ No pude conectarme al agente.",
+            content: "⚠️ No pude conectarme al agente. Verifica que el workflow esté activo en n8n.",
             timestamp: new Date().toLocaleTimeString("es", {
               hour: "2-digit",
               minute: "2-digit",
@@ -183,13 +255,6 @@ export default function ChatPage() {
       sendMessage();
     }
   };
-
-  const suggestions = [
-    "¿Cuál es el estado actual del sprint?",
-    "¿Qué tareas están por vencer?",
-    "Resume los últimos commits",
-    "¿Hay algún bloqueo en el proyecto?",
-  ];
 
   return (
     <div className="flex h-screen">
@@ -321,31 +386,6 @@ export default function ChatPage() {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Suggestions */}
-        {messages.length <= 1 && (
-          <div className="px-8 pb-2">
-            <div className="flex flex-wrap gap-2">
-              {suggestions.map((s) => (
-                <button
-                  key={s}
-                  onClick={() => {
-                    setInput(s);
-                    inputRef.current?.focus();
-                  }}
-                  className="px-3 py-2 rounded-xl text-xs font-medium transition-all duration-200 hover:scale-[1.02] cursor-pointer"
-                  style={{
-                    background: "var(--bg-card)",
-                    border: "1px solid var(--border-subtle)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Input */}
         <div
           className="px-8 py-4"
@@ -361,20 +401,67 @@ export default function ChatPage() {
               border: "1px solid var(--border-subtle)",
             }}
           >
+            {/* Quick prompts button */}
+            <div className="quick-prompts-trigger" ref={quickPromptsRef}>
+              <button
+                onClick={() => setShowQuickPrompts(!showQuickPrompts)}
+                className="w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer"
+                style={{
+                  background: showQuickPrompts ? "var(--bg-hover)" : "transparent",
+                  color: showQuickPrompts ? "var(--khapiy-primary)" : "var(--text-muted)",
+                }}
+                title="Preguntas rápidas"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                  <line x1="12" y1="17" x2="12.01" y2="17" />
+                </svg>
+              </button>
+
+              {/* Quick prompts dropdown */}
+              {showQuickPrompts && (
+                <div className="quick-prompts-menu">
+                  {QUICK_PROMPTS.map((group) => (
+                    <div key={group.category}>
+                      <div className="qp-category">
+                        {group.icon} {group.category}
+                      </div>
+                      {group.items.map((prompt) => (
+                        <button
+                          key={prompt}
+                          className="qp-item"
+                          onClick={() => sendMessage(prompt)}
+                        >
+                          <div
+                            className="qp-icon"
+                            style={{ background: `${group.color}15`, color: group.color }}
+                          >
+                            {group.icon}
+                          </div>
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <input
               ref={inputRef}
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Escribe tu pregunta..."
+              placeholder="Escribe tu pregunta o usa ❓ para sugerencias..."
               disabled={isLoading}
               className="flex-1 bg-transparent outline-none text-sm placeholder:text-gray-500"
               style={{ color: "var(--text-primary)" }}
               id="chat-input"
             />
             <button
-              onClick={sendMessage}
+              onClick={() => sendMessage()}
               disabled={!input.trim() || isLoading}
               className="w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-200 cursor-pointer disabled:opacity-30"
               style={{

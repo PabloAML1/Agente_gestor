@@ -5,51 +5,56 @@ export async function GET() {
   try {
     const supabase = await createClient();
 
-    // Métricas reales desde Supabase
-    const [analysesRes, codeRes, reportsRes, budgetRes] = await Promise.all([
+    // ══ Consultas en paralelo ══
+    const [
+      analysesRes, codeRes, reportsRes, budgetRes,
+      tasksRes, docsRes
+    ] = await Promise.all([
       supabase.from("analyses").select("id, type, created_at"),
       supabase.from("code_reviews").select("id, event_type, created_at"),
       supabase.from("reports").select("id, created_at"),
-      supabase.from("budget_records").select("id, created_at"),
+      supabase.from("budget_records").select("id, total_spent, total_budget, usage_percentage, created_at").order("created_at", { ascending: false }).limit(1),
+      supabase.from("trello_tasks").select("id, name, list_name, assignees, due_date, start_date, is_completed, url, updated_at").order("updated_at", { ascending: false }),
+      supabase.from("project_documents").select("id, file_name, file_url, summary, uploaded_at").order("uploaded_at", { ascending: false }).limit(5),
     ]);
 
     const analyses = analysesRes.data || [];
     const codeReviews = codeRes.data || [];
-    const reports = reportsRes.data || [];
-    const budgets = budgetRes.data || [];
+    const allTasks = tasksRes.data || [];
+    const documents = docsRes.data || [];
+    const budget = budgetRes.data?.[0] || null;
 
-    // Alertas activas
-    const dueSoonTasks = analyses.filter((a) => a.type === "alert").length;
+    // ══ Procesar tareas ══
+    const now = new Date();
+    const in48h = new Date(now.getTime() + 48 * 60 * 60 * 1000);
 
-    // ══ Actividad reciente (todas las fuentes con created_at real) ══
+    const completedTasks = allTasks.filter(t => t.is_completed);
+    const activeTasks = allTasks.filter(t => !t.is_completed);
+    const dueSoonTasks = activeTasks.filter(t => t.due_date && new Date(t.due_date) <= in48h);
 
-    const { data: recentAnalysesFull } = await supabase
+    // Agrupar activas por lista
+    const tasksByList: Record<string, typeof allTasks> = {};
+    for (const task of activeTasks) {
+      const list = task.list_name || "Sin lista";
+      if (!tasksByList[list]) tasksByList[list] = [];
+      tasksByList[list].push(task);
+    }
+
+    // ══ Actividad reciente (timeline) ══
+    const { data: recentAnalyses } = await supabase
       .from("analyses")
       .select("id, type, title, summary, created_at")
       .order("created_at", { ascending: false })
       .limit(5);
 
-    const { data: recentCodeFull } = await supabase
+    const { data: recentCode } = await supabase
       .from("code_reviews")
       .select("id, event_type, branch, author, repo, created_at")
       .order("created_at", { ascending: false })
       .limit(3);
 
-    const { data: recentReportsFull } = await supabase
-      .from("reports")
-      .select("id, title, type, created_at")
-      .order("created_at", { ascending: false })
-      .limit(3);
-
-    const { data: recentBudgetFull } = await supabase
-      .from("budget_records")
-      .select("id, total_spent, total_budget, usage_percentage, created_at")
-      .order("created_at", { ascending: false })
-      .limit(2);
-
-    // Combinar y ordenar por fecha real
     const activity = [
-      ...(recentAnalysesFull || []).map((a) => ({
+      ...(recentAnalyses || []).map(a => ({
         id: a.id,
         rawDate: a.created_at,
         date: formatTimeAgo(a.created_at),
@@ -57,7 +62,7 @@ export async function GET() {
         title: a.title,
         summary: truncateClean(a.summary, 100),
       })),
-      ...(recentCodeFull || []).map((c) => ({
+      ...(recentCode || []).map(c => ({
         id: c.id,
         rawDate: c.created_at,
         date: formatTimeAgo(c.created_at),
@@ -65,55 +70,55 @@ export async function GET() {
         title: `${c.event_type === "push" ? "Push" : "PR"} en ${c.branch} — ${c.repo}`,
         summary: `Por ${c.author}`,
       })),
-      ...(recentReportsFull || []).map((r) => ({
-        id: r.id,
-        rawDate: r.created_at,
-        date: formatTimeAgo(r.created_at),
-        type: "report" as const,
-        title: r.title,
-        summary: `Reporte ${r.type} generado`,
-      })),
-      ...(recentBudgetFull || []).map((b) => ({
-        id: b.id,
-        rawDate: b.created_at,
-        date: formatTimeAgo(b.created_at),
-        type: "alert" as const,
-        title: `Análisis de presupuesto`,
-        summary: `$${b.total_spent} de $${b.total_budget} (${b.usage_percentage}% usado)`,
-      })),
     ]
       .sort((a, b) => new Date(b.rawDate).getTime() - new Date(a.rawDate).getTime())
-      .slice(0, 8)
+      .slice(0, 6)
       .map(({ rawDate, ...rest }) => rest);
 
     return NextResponse.json({
       metrics: {
-        trelloAnalyses: analyses.filter((a) => a.type === "trello").length,
+        totalTasks: allTasks.length,
+        completedTasks: completedTasks.length,
+        activeTasks: activeTasks.length,
+        dueSoonTasks: dueSoonTasks.length,
         codeChanges: codeReviews.length,
-        dueSoonTasks,
-        totalAnalyses: analyses.length + codeReviews.length + reports.length + budgets.length,
+        totalAnalyses: analyses.length,
       },
+      budget,
+      tasksByList,
+      recentCompleted: completedTasks.slice(0, 5).map(t => ({
+        id: t.id,
+        name: t.name,
+        assignees: t.assignees,
+        url: t.url,
+        list_name: t.list_name,
+      })),
+      documents: documents.map(d => ({
+        id: d.id,
+        file_name: d.file_name,
+        file_url: d.file_url,
+        summary: truncateClean(d.summary || "", 120),
+        full_summary: d.summary || "",
+        uploaded_at: d.uploaded_at,
+      })),
       recentActivity: activity,
       agentStatus: {
         n8n: "online",
         gemini: "online",
-        qdrant: "online",
-        trello: analyses.some((a) => a.type === "trello") ? "online" : "pending",
-        slack: "online",
+        trello: allTasks.length > 0 ? "online" : "pending",
         github: codeReviews.length > 0 ? "online" : "pending",
-        nextReview: "En 12h",
       },
     });
   } catch (error) {
     console.error("Dashboard error:", error);
     return NextResponse.json({
-      metrics: { trelloAnalyses: 0, codeChanges: 0, dueSoonTasks: 0, totalAnalyses: 0 },
+      metrics: { totalTasks: 0, completedTasks: 0, activeTasks: 0, dueSoonTasks: 0, codeChanges: 0, totalAnalyses: 0 },
+      budget: null,
+      tasksByList: {},
+      recentCompleted: [],
+      documents: [],
       recentActivity: [],
-      agentStatus: {
-        n8n: "online", gemini: "online", qdrant: "unknown",
-        trello: "pending", slack: "pending", github: "pending",
-        nextReview: "Sin programar",
-      },
+      agentStatus: { n8n: "online", gemini: "online", trello: "pending", github: "pending" },
     });
   }
 }

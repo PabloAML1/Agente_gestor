@@ -47,11 +47,11 @@ export async function POST(request: NextRequest) {
       .order("created_at", { ascending: false })
       .limit(1);
 
-    // 2. Últimos análisis (Trello, alertas)
-    const { data: analysesData } = await supabase
-      .from("analyses")
-      .select("type, title, summary, created_at")
-      .order("created_at", { ascending: false })
+    // 2. Últimas tareas de Trello
+    const { data: tasksData } = await supabase
+      .from("trello_tasks")
+      .select("name, list_name, due_date, assignees, is_completed, start_date")
+      .order("updated_at", { ascending: false })
       .limit(10);
 
     // 3. Últimos registros de código
@@ -61,17 +61,16 @@ export async function POST(request: NextRequest) {
       .order("created_at", { ascending: false })
       .limit(10);
 
-    // 4. Alertas activas
-    const { data: alertsData } = await supabase
-      .from("analyses")
-      .select("title, summary, created_at")
-      .eq("type", "alert")
-      .order("created_at", { ascending: false })
+    // 4. Documentos recientes
+    const { data: docsData } = await supabase
+      .from("project_documents")
+      .select("file_name, summary, key_points, uploaded_at")
+      .order("uploaded_at", { ascending: false })
       .limit(5);
 
     // 5. Stats generales
-    const { count: totalAnalyses } = await supabase
-      .from("analyses")
+    const { count: totalTasks } = await supabase
+      .from("trello_tasks")
       .select("id", { count: "exact", head: true });
 
     const { count: totalCommits } = await supabase
@@ -85,16 +84,18 @@ export async function POST(request: NextRequest) {
     // ══ Construir contexto para el reporte ══
     const projectContext = {
       resumen: {
-        total_analisis: totalAnalyses || 0,
+        total_tareas: totalTasks || 0,
         total_commits: totalCommits || 0,
         total_consultas_chat: totalChats || 0,
       },
       presupuesto: budgetData?.[0] || null,
-      ultimos_analisis: (analysesData || []).map((a) => ({
-        tipo: a.type,
-        titulo: a.title,
-        resumen: a.summary.substring(0, 300),
-        fecha: a.created_at,
+      tareas_trello: (tasksData || []).map((t) => ({
+        nombre: t.name,
+        estado: t.list_name,
+        responsables: t.assignees,
+        fecha_inicio: t.start_date,
+        fecha_vencimiento: t.due_date,
+        esta_completada: t.is_completed
       })),
       actividad_codigo: (codeData || []).map((c) => ({
         tipo: c.event_type,
@@ -106,10 +107,11 @@ export async function POST(request: NextRequest) {
         repo: c.repo,
         fecha: c.created_at,
       })),
-      alertas_activas: (alertsData || []).map((a) => ({
-        titulo: a.title,
-        resumen: a.summary.substring(0, 200),
-        fecha: a.created_at,
+      documentos_proyecto: (docsData || []).map((d) => ({
+        archivo: d.file_name,
+        resumen: d.summary,
+        puntos_clave: d.key_points,
+        fecha_subida: d.uploaded_at
       })),
     };
 
